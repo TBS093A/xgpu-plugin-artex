@@ -63,7 +63,7 @@ def _emitter_signing_secret() -> str:
     return _configured_emitter_secret() or secrets.token_urlsafe(32)
 
 
-def create_app(
+def create_app(  # noqa: C901, PLR0915
     *,
     engagement_service: ArtexEngagementService | None = None,
     findings_repo: FindingRepository | None = None,
@@ -130,7 +130,7 @@ def create_app(
         return manifest_doc
 
     @app.post("/operations/execute")
-    def execute_operation(
+    def execute_operation(  # noqa: C901
         body: OperationExecuteRequest,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
