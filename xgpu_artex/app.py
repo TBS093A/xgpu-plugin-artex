@@ -1,10 +1,11 @@
-"""FastAPI HTTP service for the out-of-process xgpu-artex plugin (A1/A2, PLG01-PLG04)."""
+"""FastAPI HTTP service for the out-of-process xgpu-artex plugin (A1/A2, PLG01-PLG04, Red/Blue Swarm)."""
 
 from __future__ import annotations
 
 import json
 import os
 import secrets
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,11 +26,18 @@ from xgpu_artex.delegation import (
 )
 from xgpu_artex.engagement import ArtexEngagementService, EngagementScopeError
 from xgpu_artex.findings import FindingRepository
+from xgpu_artex.harness_bridge import (
+    HarnessCapabilityPort,
+    HttpHarnessCapabilityBridge,
+    NullHarnessBridge,
+)
 from xgpu_artex.pod_defense import (
     DefensePolicyError,
     PodArtexDefenseController,
     SignedTelemetryEvent,
 )
+from xgpu_artex.store import ArtexStore
+from xgpu_artex.swarm import SecuritySwarmOrchestrator
 
 MANIFEST_PATH = Path(__file__).resolve().parent.parent / "plugin.manifest.json"
 
@@ -44,6 +52,15 @@ def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+def _ok(step: str, output: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": "SUCCEEDED",
+        "progress": 1.0,
+        "steps": [{"name": step, "status": "SUCCEEDED"}],
+        "output": output,
+    }
+
+
 def _configured_emitter_secret() -> str | None:
     return (os.getenv("XGPU_ARTEX_EMITTER_SECRET") or "").strip() or None
 
@@ -56,11 +73,250 @@ def _check_startup(delegation_secret: str | None) -> None:
 
 
 def _emitter_signing_secret() -> str:
-    """The configured emitter key, else an ephemeral per-process one (never a constant).
-
-    Without the variable the app only starts in the explicit dev mode (see ``_check_startup``).
-    """
     return _configured_emitter_secret() or secrets.token_urlsafe(32)
+
+
+def _build_optional_harness_bridge() -> HarnessCapabilityPort:
+    harness_url = (os.getenv("XGPU_HARNESS_URL") or "").strip()
+    if harness_url:
+        return HttpHarnessCapabilityBridge(
+            harness_url=harness_url,
+            delegation_token=(os.getenv("XGPU_HARNESS_DELEGATION_TOKEN") or "").strip(),
+        )
+    return NullHarnessBridge()
+
+
+def _serialize_finding(f: Any) -> dict[str, Any]:
+    return {
+        "finding_id": f.finding_id,
+        "project_id": f.project_id,
+        "engagement_id": f.engagement_id,
+        "engagement_revision": f.engagement_revision,
+        "asset_ref": f.asset_ref,
+        "title": f.title,
+        "declared_severity": f.declared_severity,
+        "status": f.status.value,
+        "validated_by": f.validated_by,
+        "evidence_count": len(f.evidence),
+    }
+
+
+def _build_handlers(
+    eng: ArtexEngagementService,
+    findings: FindingRepository,
+    defense: PodArtexDefenseController,
+    swarm: SecuritySwarmOrchestrator,
+) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
+    def _plan(inp: dict[str, Any]) -> dict[str, Any]:
+        targets = tuple(str(t) for t in inp["allowed_targets"])
+        rev = eng.plan_revision(
+            engagement_id=str(inp["engagement_id"]),
+            project_id=int(inp["project_id"]),
+            owner=str(inp.get("owner", "operator")),
+            allowed_targets=targets,
+            artifact_digest=str(inp.get("artifact_digest", "sha256:" + "0" * 64)),
+            max_cost_usd=float(inp.get("max_cost_usd", 2.0)),
+            max_tokens=int(inp.get("max_tokens", 50_000)),
+        )
+        return _ok(
+            "plan_revision",
+            {
+                "engagement_id": rev.engagement_id,
+                "revision": rev.revision,
+                "project_id": rev.project_id,
+                "allowed_targets": list(rev.allowed_targets),
+                "authorized_by": rev.authorized_by,
+            },
+        )
+
+    def _authorize(inp: dict[str, Any]) -> dict[str, Any]:
+        eid = str(inp["engagement_id"])
+        pid = int(inp["project_id"])
+        latest = eng._latest(eid, pid)
+        rev_num = int(inp.get("revision") or latest.revision)
+        rev = eng.authorize_revision(
+            engagement_id=eid,
+            revision=rev_num,
+            approver=str(inp.get("approver") or "security-lead"),
+        )
+        return _ok(
+            "authorize_revision",
+            {
+                "engagement_id": rev.engagement_id,
+                "revision": rev.revision,
+                "authorized_by": rev.authorized_by,
+                "allowed_targets": list(rev.allowed_targets),
+            },
+        )
+
+    def _list_engagements(inp: dict[str, Any]) -> dict[str, Any]:
+        pid = int(inp["project_id"])
+        items = []
+        for history in eng._revisions.values():
+            rev = history[-1]
+            if rev.project_id != pid:
+                continue
+            items.append(
+                {
+                    "engagement_id": rev.engagement_id,
+                    "revision": rev.revision,
+                    "owner": rev.owner,
+                    "authorized_by": rev.authorized_by or "PENDING",
+                    "allowed_targets": list(rev.allowed_targets),
+                    "max_cost_usd": rev.max_cost_usd,
+                }
+            )
+        return _ok("list_engagements", {"items": items})
+
+    def _start(inp: dict[str, Any]) -> dict[str, Any]:
+        run, created = eng.start(
+            engagement_id=str(inp["engagement_id"]),
+            project_id=int(inp["project_id"]),
+            idempotency_key=str(inp["idempotency_key"]),
+        )
+        return _ok(
+            "start_engagement",
+            {
+                "created": created,
+                "run_id": run.run_id,
+                "engagement_id": run.engagement_id,
+                "revision": run.revision,
+                "state": run.state.value,
+            },
+        )
+
+    def _status(inp: dict[str, Any]) -> dict[str, Any]:
+        eid = str(inp["engagement_id"])
+        project_id = int(inp["project_id"])
+        rev = eng._latest(eid, project_id)
+        runs = [
+            {
+                "run_id": r.run_id,
+                "revision": r.revision,
+                "state": r.state.value,
+                "cost_usd": r.cost_usd,
+                "tokens_used": r.tokens_used,
+                "actions_count": len(r.executed_actions),
+            }
+            for r in eng._runs.values()
+            if r.engagement_id == eid and r.project_id == project_id
+        ]
+        matching_findings = [
+            f for f in findings._findings.values() if f.engagement_id == eid and f.project_id == project_id
+        ]
+        return _ok(
+            "inspect_status",
+            {
+                "engagement_id": eid,
+                "latest_revision": rev.revision,
+                "authorized_by": rev.authorized_by,
+                "allowed_targets": list(rev.allowed_targets),
+                "runs": runs,
+                "findings_count": len(matching_findings),
+            },
+        )
+
+    def _stop(inp: dict[str, Any]) -> dict[str, Any]:
+        eid = str(inp["engagement_id"])
+        project_id = int(inp["project_id"])
+        stopped_runs: list[str] = []
+        if inp.get("run_id"):
+            run = eng.emergency_stop(run_id=str(inp["run_id"]))
+            stopped_runs.append(run.run_id)
+        else:
+            for r in list(eng._runs.values()):
+                if r.engagement_id == eid and r.project_id == project_id:
+                    eng.emergency_stop(run_id=r.run_id)
+                    stopped_runs.append(r.run_id)
+        return _ok("emergency_stop", {"engagement_id": eid, "stopped_run_ids": stopped_runs})
+
+    def _launch_swarm(inp: dict[str, Any]) -> dict[str, Any]:
+        out = swarm.launch_swarm(
+            project_id=int(inp["project_id"]),
+            engagement_id=str(inp["engagement_id"]),
+            idempotency_key=str(inp["idempotency_key"]),
+            team=str(inp.get("team") or "purple"),
+            model=str(inp.get("model") or "qwen2.5-1.5b-gguf"),
+            kb_id=str(inp["kb_id"]) if inp.get("kb_id") else None,
+            tasks=list(inp.get("tasks") or []) or None,
+            record_hypotheses=bool(inp.get("record_hypotheses", True)),
+        )
+        return _ok("launch_swarm", out)
+
+    def _list_swarms(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "list_swarms",
+            {
+                "items": swarm.list_swarms(
+                    project_id=int(inp["project_id"]),
+                    engagement_id=str(inp["engagement_id"]) if inp.get("engagement_id") else None,
+                )
+            },
+        )
+
+    def _list_findings(inp: dict[str, Any]) -> dict[str, Any]:
+        pid = int(inp["project_id"])
+        eid = str(inp["engagement_id"]) if inp.get("engagement_id") else None
+        items = [
+            _serialize_finding(f)
+            for f in findings._findings.values()
+            if f.project_id == pid and (eid is None or f.engagement_id == eid)
+        ]
+        return _ok("list_findings", {"items": items})
+
+    def _record_hypothesis(inp: dict[str, Any]) -> dict[str, Any]:
+        pid = int(inp["project_id"])
+        eid = str(inp["engagement_id"])
+        rev = eng._latest(eid, pid)
+        f = findings.record_hypothesis(
+            project_id=pid,
+            engagement_id=eid,
+            engagement_revision=rev.revision,
+            asset_ref=str(inp["asset_ref"]),
+            title=str(inp["title"]),
+            declared_severity=str(inp.get("declared_severity") or "MEDIUM"),
+        )
+        return _ok("record_hypothesis", _serialize_finding(f))
+
+    def _validate_finding(inp: dict[str, Any]) -> dict[str, Any]:
+        f = findings.validate(
+            finding_id=str(inp["finding_id"]),
+            validator_id=str(inp.get("validator_id") or "independent-validator"),
+            reproduced=bool(inp.get("reproduced", True)),
+            raw_excerpt=str(inp.get("raw_excerpt") or ""),
+            secrets_to_redact=tuple(str(s) for s in (inp.get("secrets_to_redact") or ())),
+        )
+        return _ok("validate_finding", _serialize_finding(f))
+
+    def _list_incidents(inp: dict[str, Any]) -> dict[str, Any]:
+        pid = int(inp["project_id"])
+        items = [
+            {
+                "incident_id": inc.incident_id,
+                "severity": inc.severity,
+                "target_resource": inc.target_resource,
+                "proposed_action": inc.proposed_action.value,
+                "status": "OPEN",
+            }
+            for inc in defense._incidents_by_dedup.values()
+            if inc.project_id == pid
+        ]
+        return _ok("list_incidents", {"items": items})
+
+    return {
+        "artex.plan": _plan,
+        "artex.authorize": _authorize,
+        "artex.list_engagements": _list_engagements,
+        "artex.start": _start,
+        "artex.status": _status,
+        "artex.stop": _stop,
+        "artex.launch_swarm": _launch_swarm,
+        "artex.list_swarms": _list_swarms,
+        "artex.list_findings": _list_findings,
+        "artex.record_hypothesis": _record_hypothesis,
+        "artex.validate_finding": _validate_finding,
+        "artex.list_incidents": _list_incidents,
+    }
 
 
 def create_app(
@@ -68,6 +324,8 @@ def create_app(
     engagement_service: ArtexEngagementService | None = None,
     findings_repo: FindingRepository | None = None,
     defense_controller: PodArtexDefenseController | None = None,
+    store: ArtexStore | None = None,
+    harness_bridge: HarnessCapabilityPort | None = None,
     delegation_secret: str | None = None,
     _defer_startup_check: bool = False,
 ) -> FastAPI:
@@ -80,6 +338,15 @@ def create_app(
         emitter_signing_secret=_emitter_signing_secret(),
         owned_resources=set(),
     )
+    db_store = store or ArtexStore(os.getenv("XGPU_ARTEX_DB_PATH") or ":memory:")
+    bridge = harness_bridge or _build_optional_harness_bridge()
+    swarm_orch = SecuritySwarmOrchestrator(
+        engagement=eng,
+        findings=findings,
+        store=db_store,
+        harness=bridge,
+    )
+    handlers = _build_handlers(eng, findings, defense, swarm_orch)
 
     op_scopes = {
         op["name"]: tuple(op.get("required_scopes") or ())
@@ -95,6 +362,8 @@ def create_app(
     app.state.engagement_service = eng
     app.state.findings_repo = findings
     app.state.defense_controller = defense
+    app.state.store = db_store
+    app.state.swarm_orchestrator = swarm_orch
 
     def _enforce_delegation(
         authorization: str | None,
@@ -139,109 +408,17 @@ def create_app(
         pid = int(inp["project_id"]) if inp.get("project_id") is not None else None
         _enforce_delegation(authorization, required_scopes=op_scopes.get(op, ()), project_id=pid)
 
+        handler = handlers.get(op)
+        if handler is None:
+            raise HTTPException(status_code=404, detail=f"Unsupported operation: {op}")
         try:
-            if op == "artex.plan":
-                targets = tuple(str(t) for t in inp["allowed_targets"])
-                rev = eng.plan_revision(
-                    engagement_id=str(inp["engagement_id"]),
-                    project_id=int(inp["project_id"]),
-                    owner=str(inp.get("owner", "operator")),
-                    allowed_targets=targets,
-                    artifact_digest=str(inp.get("artifact_digest", "sha256:" + "0" * 64)),
-                    max_cost_usd=float(inp.get("max_cost_usd", 2.0)),
-                    max_tokens=int(inp.get("max_tokens", 50_000)),
-                )
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "plan_revision", "status": "SUCCEEDED"}],
-                    "output": {
-                        "engagement_id": rev.engagement_id,
-                        "revision": rev.revision,
-                        "project_id": rev.project_id,
-                        "allowed_targets": list(rev.allowed_targets),
-                        "authorized_by": rev.authorized_by,
-                    },
-                }
-
-            if op == "artex.start":
-                run, created = eng.start(
-                    engagement_id=str(inp["engagement_id"]),
-                    project_id=int(inp["project_id"]),
-                    idempotency_key=str(inp["idempotency_key"]),
-                )
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "start_engagement", "status": "SUCCEEDED"}],
-                    "output": {
-                        "created": created,
-                        "run_id": run.run_id,
-                        "engagement_id": run.engagement_id,
-                        "revision": run.revision,
-                        "state": run.state.value,
-                    },
-                }
-
-            if op == "artex.status":
-                eid = str(inp["engagement_id"])
-                project_id = int(inp["project_id"])
-                rev = eng._latest(eid, project_id)
-                runs = [
-                    {
-                        "run_id": r.run_id,
-                        "revision": r.revision,
-                        "state": r.state.value,
-                        "cost_usd": r.cost_usd,
-                        "tokens_used": r.tokens_used,
-                        "actions_count": len(r.executed_actions),
-                    }
-                    for r in eng._runs.values()
-                    if r.engagement_id == eid and r.project_id == project_id
-                ]
-                matching_findings = [
-                    f for f in findings._findings.values() if f.engagement_id == eid and f.project_id == project_id
-                ]
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "inspect_status", "status": "SUCCEEDED"}],
-                    "output": {
-                        "engagement_id": eid,
-                        "latest_revision": rev.revision,
-                        "authorized_by": rev.authorized_by,
-                        "allowed_targets": list(rev.allowed_targets),
-                        "runs": runs,
-                        "findings_count": len(matching_findings),
-                    },
-                }
-
-            if op == "artex.stop":
-                eid = str(inp["engagement_id"])
-                project_id = int(inp["project_id"])
-                stopped_runs: list[str] = []
-                if inp.get("run_id"):
-                    run = eng.emergency_stop(run_id=str(inp["run_id"]))
-                    stopped_runs.append(run.run_id)
-                else:
-                    for r in list(eng._runs.values()):
-                        if r.engagement_id == eid and r.project_id == project_id:
-                            eng.emergency_stop(run_id=r.run_id)
-                            stopped_runs.append(r.run_id)
-                return {
-                    "status": "SUCCEEDED",
-                    "progress": 1.0,
-                    "steps": [{"name": "emergency_stop", "status": "SUCCEEDED"}],
-                    "output": {"engagement_id": eid, "stopped_run_ids": stopped_runs},
-                }
+            return handler(inp)
         except (EngagementScopeError, DefensePolicyError) as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        raise HTTPException(status_code=404, detail=f"Unsupported operation: {op}")
 
     @app.post("/capabilities/{capability_name}")
     def invoke_capability(

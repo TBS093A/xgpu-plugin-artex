@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-artex",
   "name": "XGPU Artex & Pod-Artex Security Plugin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "artex",
@@ -36,12 +36,43 @@
         "properties": {
           "engagement_id": {"type": "string", "description": "Engagement name, e.g. lab-web-2026-q4"},
           "project_id": {"type": "integer"},
-          "allowed_targets": {"type": "array", "items": {"type": "string"}, "description": "JSON list of hosts / CIDRs in scope, e.g. [\"10.20.0.0/24\"]"},
+          "allowed_targets": {"type": "array", "items": {"type": "string"}, "description": "JSON list of hosts in scope"},
           "owner": {"type": "string", "default": "operator"},
           "artifact_digest": {"type": "string", "description": "Pinned engine image (sha256:...)"},
           "max_cost_usd": {"type": "number", "default": 2.0},
           "max_tokens": {"type": "integer", "default": 50000}
         }
+      }
+    },
+    {
+      "name": "artex.authorize",
+      "summary": "Authorize an EngagementRevision before starting runs or Red/Blue security swarms",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": ["artex:plan"],
+      "input_schema": {
+        "type": "object",
+        "required": ["engagement_id", "project_id"],
+        "properties": {
+          "engagement_id": {"type": "string"},
+          "project_id": {"type": "integer"},
+          "revision": {"type": "integer"},
+          "approver": {"type": "string", "default": "security-lead"}
+        }
+      }
+    },
+    {
+      "name": "artex.list_engagements",
+      "summary": "List scoped security engagements for a project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {"project_id": {"type": "integer"}}
       }
     },
     {
@@ -94,6 +125,112 @@
           "run_id": {"type": "string", "description": "Stop only this run (default: every run of the engagement)"}
         }
       }
+    },
+    {
+      "name": "artex.launch_swarm",
+      "summary": "Launch a scoped Red-Team / Blue-Team / Purple-Team multi-agent swarm reusing optional Harness RAG & Core LLMs",
+      "mode": "sync",
+      "mutating": true,
+      "admission_required": true,
+      "idempotent": true,
+      "required_scopes": ["artex:run"],
+      "input_schema": {
+        "type": "object",
+        "required": ["engagement_id", "project_id", "idempotency_key"],
+        "properties": {
+          "engagement_id": {"type": "string"},
+          "project_id": {"type": "integer"},
+          "idempotency_key": {"type": "string"},
+          "team": {"type": "string", "default": "purple", "description": "red | blue | purple"},
+          "model": {"type": "string", "default": "qwen2.5-1.5b-gguf", "description": "Core Registry LLM via Harness"},
+          "kb_id": {"type": "string", "description": "Optional Harness Knowledge Base ID for security playbooks"},
+          "tasks": {"type": "array", "description": "Optional explicit scoped agent tasks"}
+        }
+      }
+    },
+    {
+      "name": "artex.list_swarms",
+      "summary": "List Red/Blue/Purple security swarm runs for a project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "engagement_id": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "artex.list_findings",
+      "summary": "List security hypotheses and independently validated findings for a project",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "engagement_id": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "artex.record_hypothesis",
+      "summary": "Record a new security hypothesis (never auto-confirmed until independent validation)",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": ["artex:run"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "engagement_id", "asset_ref", "title"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "engagement_id": {"type": "string"},
+          "asset_ref": {"type": "string"},
+          "title": {"type": "string"},
+          "declared_severity": {"type": "string", "default": "MEDIUM"}
+        }
+      }
+    },
+    {
+      "name": "artex.validate_finding",
+      "summary": "Independently validate a hypothesis with secret-redacted evidence (confirms or rejects)",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": ["artex:run"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "finding_id", "reproduced", "raw_excerpt"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "finding_id": {"type": "string"},
+          "validator_id": {"type": "string", "default": "independent-validator"},
+          "reproduced": {"type": "boolean"},
+          "raw_excerpt": {"type": "string"},
+          "secrets_to_redact": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    {
+      "name": "artex.list_incidents",
+      "summary": "List Pod-Artex triaged defensive incidents and bounded TTL recommendations",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["pod:triage"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {"project_id": {"type": "integer"}}
+      }
     }
   ],
   "ui": {
@@ -101,47 +238,139 @@
     "icon": "fa-user-shield",
     "sections": [
       {
-        "label": "Artex security",
+        "label": "Artex Security",
         "pages": [
           {
             "id": "engagements",
-            "label": "Engagements",
+            "label": "Engagements & Swarm",
             "icon": "fa-crosshairs",
-            "lead": "Authorized lab engagements: plan the scope, start a run, watch its budget and stop it at any time.",
+            "lead": "Authorized Red/Blue/Purple security swarms pinned strictly to EngagementRevision scope with out-of-band kill switch.",
             "layout": [
               {
                 "type": "callout",
                 "props": {
                   "tone": "warning",
-                  "title": "Authorized targets only.",
-                  "text": "A run can touch only the targets its engagement revision pins, within its cost and token budget; Stop works without the model's cooperation."
+                  "title": "Scope is law · Out-of-band kill switch",
+                  "text": "Every Red/Blue agent action is verified against the authorized EngagementRevision before execution. Stop halts runs without LLM cooperation."
                 }
               },
               {
                 "type": "grid",
-                "props": {"columns": 2},
+                "props": {"columns": 3},
                 "children": [
-                  {
-                    "type": "operation_form",
-                    "props": {"operation": "artex.status", "title": "Engagement status", "submit_label": "SHOW STATUS", "initial": {"project_id": "{{project_id}}"}}
-                  },
-                  {
-                    "type": "stack",
-                    "children": [
-                      {
-                        "type": "markdown",
-                        "props": {
-                          "text": "### Lifecycle\n1. **Plan** pins the targets, the engine image and the budget as a new revision.\n2. **Start** runs the latest revision once per idempotency key.\n3. **Stop** halts every run of the engagement (or one run)."
-                        }
-                      },
-                      {"type": "operation_button", "props": {"operation": "artex.plan", "label": "Plan revision", "icon": "fa-route"}},
-                      {"type": "operation_button", "props": {"operation": "artex.start", "label": "Start run", "icon": "fa-play"}},
-                      {"type": "operation_button", "props": {"operation": "artex.stop", "label": "Emergency stop", "icon": "fa-hand", "tone": "danger"}}
-                    ]
-                  }
+                  {"type": "stat", "props": {"operation": "artex.list_engagements", "input": {"project_id": "{{project_id}}"}, "path": "items.length", "label": "Engagements", "hint": "scoped revisions"}},
+                  {"type": "stat", "props": {"operation": "artex.list_swarms", "input": {"project_id": "{{project_id}}"}, "path": "items.length", "label": "Security Swarms", "hint": "Red / Blue / Purple"}},
+                  {"type": "stat", "props": {"operation": "artex.list_findings", "input": {"project_id": "{{project_id}}"}, "path": "items.length", "label": "Findings", "hint": "hypotheses & confirmed"}}
                 ]
               },
-              {"type": "operation_history", "props": {"title": "Recent engagement operations", "limit": 25}}
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Scoped Engagements",
+                  "operation": "artex.list_engagements",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "engagement_id",
+                  "columns": [
+                    {"key": "engagement_id", "label": "Engagement", "format": "code"},
+                    {"key": "revision", "format": "number"},
+                    {"key": "authorized_by", "label": "Approver", "format": "badge"},
+                    {"key": "allowed_targets", "label": "Allowed Targets", "format": "list"},
+                    {"key": "max_cost_usd", "label": "Budget ($)", "format": "number"}
+                  ],
+                  "actions": [
+                    {"operation": "artex.plan", "label": "Plan Revision", "icon": "fa-route", "form": true, "input": {"project_id": "{{project_id}}"}},
+                    {"operation": "artex.stop", "label": "Emergency Stop", "icon": "fa-hand", "form": true, "input": {"project_id": "{{project_id}}"}}
+                  ],
+                  "row_actions": [
+                    {"operation": "artex.authorize", "label": "Authorize", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
+                    {"operation": "artex.launch_swarm", "label": "Launch Red/Blue Swarm", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
+                    {"operation": "artex.status", "label": "Status", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}}
+                  ],
+                  "empty": "No scoped engagements planned yet."
+                }
+              },
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Red/Blue Swarm Runs",
+                  "operation": "artex.list_swarms",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "swarm_id",
+                  "columns": [
+                    {"key": "swarm_id", "format": "code"},
+                    {"key": "engagement_id", "label": "Engagement", "format": "code"},
+                    {"key": "team", "format": "badge"},
+                    {"key": "model", "label": "Core LLM", "format": "code"},
+                    {"key": "status", "format": "badge"},
+                    {"key": "tasks_completed", "label": "Agents", "format": "number"},
+                    {"key": "hypotheses_recorded", "label": "Hypotheses", "format": "number"}
+                  ],
+                  "empty": "No Red/Blue security swarms launched yet."
+                }
+              }
+            ]
+          },
+          {
+            "id": "findings",
+            "label": "Findings & Evidence",
+            "icon": "fa-shield-virus",
+            "lead": "Strict separation between Red-Team hypotheses and independently validated findings with secret-redacted evidence.",
+            "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Hypotheses & Confirmed Findings",
+                  "operation": "artex.list_findings",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "finding_id",
+                  "columns": [
+                    {"key": "finding_id", "format": "code"},
+                    {"key": "engagement_id", "label": "Engagement", "format": "code"},
+                    {"key": "asset_ref", "label": "Asset", "format": "code"},
+                    {"key": "title"},
+                    {"key": "declared_severity", "label": "Severity", "format": "badge"},
+                    {"key": "status", "format": "badge"},
+                    {"key": "evidence_count", "label": "Evidence", "format": "number"}
+                  ],
+                  "actions": [
+                    {"operation": "artex.record_hypothesis", "label": "Record Hypothesis", "icon": "fa-plus", "form": true, "input": {"project_id": "{{project_id}}"}}
+                  ],
+                  "row_actions": [
+                    {"operation": "artex.validate_finding", "label": "Validate Evidence", "form": true, "input": {"project_id": "{{project_id}}", "finding_id": "{{row.finding_id}}"}}
+                  ],
+                  "empty": "No findings or hypotheses recorded yet."
+                }
+              }
+            ]
+          },
+          {
+            "id": "pod-defense",
+            "label": "Pod-Artex Defense",
+            "icon": "fa-tower-observation",
+            "lead": "Signed telemetry triage and bounded TTL defensive recommendations (shadow mode by default).",
+            "layout": [
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Triaged Defense Incidents",
+                  "operation": "artex.list_incidents",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "incident_id",
+                  "columns": [
+                    {"key": "incident_id", "format": "code"},
+                    {"key": "severity", "format": "badge"},
+                    {"key": "target_resource", "label": "Target", "format": "code"},
+                    {"key": "proposed_action", "label": "Proposed Action", "format": "badge"},
+                    {"key": "status", "format": "badge"}
+                  ],
+                  "empty": "No Pod-Artex telemetry incidents triaged yet."
+                }
+              },
+              {"type": "operation_history", "props": {"title": "Recent security operations", "operations": ["artex.plan", "artex.authorize", "artex.start", "artex.launch_swarm", "artex.stop"]}}
             ]
           }
         ]
@@ -153,7 +382,7 @@
       "resource": "engagements_and_findings",
       "owner": "plugin_db",
       "sync_via": "internal",
-      "notes": "Canonical asset inventory lives in Core/Infra; findings & incidents belong to xgpu-artex."
+      "notes": "Canonical asset inventory lives in Core/Infra; engagements, swarms, findings & incidents belong to xgpu-artex."
     }
   ]
 }
