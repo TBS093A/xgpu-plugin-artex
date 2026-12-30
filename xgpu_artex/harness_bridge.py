@@ -56,25 +56,42 @@ class NullHarnessBridge:
 
 
 class HttpHarnessCapabilityBridge:
-    """PLG03 HTTP client reusing Harness `harness.rag.query` & `harness.llm.route` with consumer='artex'."""
+    """PLG03 HTTP client reusing Harness `harness.rag.query` & `harness.llm.route` with consumer='artex'.
 
-    def __init__(self, *, harness_url: str, delegation_token: str = "", timeout: float = 60.0) -> None:
+    Supports both Core's sanctioned PLG03 proxy (`POST {core_url}/plugins/xgpu-harness/capabilities/{cap}`)
+    and direct plugin URL (`harness_url`) for isolated tests.
+    """
+
+    def __init__(
+        self,
+        *,
+        harness_url: str = "",
+        delegation_token: str = "",
+        core_url: str = "",
+        core_token: str = "",
+        timeout: float = 60.0,
+    ) -> None:
         self.harness_url = harness_url.rstrip("/")
         self.delegation_token = delegation_token.strip()
+        self.core_url = core_url.rstrip("/")
+        self.core_token = core_token.strip()
         self.timeout = timeout
 
     def _call(self, capability: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.delegation_token:
-            headers["Authorization"] = f"Bearer {self.delegation_token}"
-        req = urllib.request.Request(
-            f"{self.harness_url}/capabilities/{capability}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        if self.core_url and self.core_token:
+            url = f"{self.core_url}/plugins/xgpu-harness/capabilities/{capability}"
+            headers["Authorization"] = f"Bearer {self.core_token}"
+            body: dict[str, Any] = {"project_id": payload.get("project_id"), "payload": payload}
+        else:
+            url = f"{self.harness_url}/capabilities/{capability}"
+            if self.delegation_token:
+                headers["Authorization"] = f"Bearer {self.delegation_token}"
+            body = payload
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("output") if isinstance(data, dict) and "output" in data else data
 
     def query_rag(self, *, project_id: int, query: str, kb_id: str | None = None, top_k: int = 3) -> list[dict[str, Any]]:
         try:
