@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-artex",
   "name": "XGPU Artex & Pod-Artex Security Plugin",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "artex",
@@ -297,6 +297,40 @@
       }
     },
     {
+      "name": "artex.run_scan",
+      "summary": "Run deterministic in-scope security scanners (HTTP/TLS header audit or Python AST SAST/secret scan)",
+      "mode": "sync",
+      "mutating": true,
+      "admission_required": true,
+      "idempotent": true,
+      "required_scopes": ["artex:run"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "engagement_id", "idempotency_key"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "scan_kind": {"type": "string", "title": "Scanner", "enum": ["http_headers", "static_sast"], "default": "http_headers"},
+          "target_url": {"type": "string", "title": "Target URL (optional — defaults to engagement scope)"},
+          "idempotency_key": {"type": "string", "title": "Run Key"},
+          "files": {"type": "object", "title": "Source Files JSON (for static_sast: path -> code)"}
+        }
+      }
+    },
+    {
+      "name": "artex.export_sarif",
+      "summary": "Export independently validated CONFIRMED/FIXED findings in SARIF 2.1.0 format (never raw hypotheses)",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {"project_id": {"type": "integer"}}
+      }
+    },
+    {
       "name": "artex.list_incidents",
       "summary": "List Pod-Artex triaged defensive incidents and bounded TTL recommendations",
       "mode": "sync",
@@ -362,6 +396,7 @@
                   "row_actions": [
                     {"operation": "artex.status", "label": "Inspect", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
                     {"operation": "artex.authorize", "label": "Authorize", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
+                    {"operation": "artex.run_scan", "label": "Run Scoped Scan", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
                     {"operation": "artex.launch_swarm", "label": "Launch Red/Blue Swarm", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
                     {"operation": "artex.stop", "label": "Emergency Stop", "tone": "danger", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}}
                   ],
@@ -417,7 +452,8 @@
                     {"key": "evidence_count", "label": "Evidence", "format": "number"}
                   ],
                   "actions": [
-                    {"operation": "artex.record_hypothesis", "label": "Record Hypothesis", "icon": "fa-plus", "form": true, "input": {"project_id": "{{project_id}}"}}
+                    {"operation": "artex.record_hypothesis", "label": "Record Hypothesis", "icon": "fa-plus", "form": true, "input": {"project_id": "{{project_id}}"}},
+                    {"operation": "artex.export_sarif", "label": "Export SARIF 2.1.0", "icon": "fa-file-export", "input": {"project_id": "{{project_id}}"}}
                   ],
                   "row_actions": [
                     {"operation": "artex.validate_finding", "label": "Validate Evidence", "form": true, "input": {"project_id": "{{project_id}}", "finding_id": "{{row.finding_id}}"}},
