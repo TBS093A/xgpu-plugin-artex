@@ -56,6 +56,45 @@ CREATE TABLE IF NOT EXISTS swarm_agent_tasks (
     FOREIGN KEY (swarm_id) REFERENCES security_swarms(swarm_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_swarm_tasks ON swarm_agent_tasks(swarm_id, seq);
+
+CREATE TABLE IF NOT EXISTS blue_remediations (
+    remediation_id TEXT PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    finding_id TEXT NOT NULL,
+    engagement_id TEXT NOT NULL,
+    asset_ref TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    verified_fixed INTEGER NOT NULL DEFAULT 0,
+    syntax_ok INTEGER NOT NULL DEFAULT 1,
+    syntax_error TEXT NOT NULL DEFAULT '',
+    reproducer_blocked INTEGER NOT NULL DEFAULT 1,
+    unified_diff TEXT NOT NULL DEFAULT '',
+    regression_test TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_remediations_project ON blue_remediations(project_id, finding_id);
+
+CREATE TABLE IF NOT EXISTS defense_incidents (
+    incident_id TEXT PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'otel',
+    emitter_id TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL,
+    target_resource TEXT NOT NULL,
+    source_ip TEXT NOT NULL DEFAULT '',
+    proposed_action TEXT NOT NULL,
+    defense_mode TEXT NOT NULL DEFAULT 'SHADOW',
+    uncertainty REAL NOT NULL DEFAULT 0.0,
+    evidence_count INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'SHADOW_TRIAGED',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_project ON defense_incidents(project_id);
 """
 
 
@@ -203,4 +242,104 @@ class ArtexStore:
                     "SELECT * FROM security_swarms WHERE project_id = ? ORDER BY created_at DESC",
                     (project_id,),
                 ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_remediation(self, rec: dict[str, Any]) -> None:
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO blue_remediations (
+                    remediation_id, project_id, finding_id, engagement_id, asset_ref, file_path,
+                    model, status, verified_fixed, syntax_ok, syntax_error, reproducer_blocked,
+                    unified_diff, regression_test, summary, tokens_used, cost_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(remediation_id) DO UPDATE SET
+                    status = excluded.status,
+                    verified_fixed = excluded.verified_fixed,
+                    unified_diff = excluded.unified_diff
+                """,
+                (
+                    rec["remediation_id"],
+                    rec["project_id"],
+                    rec["finding_id"],
+                    rec["engagement_id"],
+                    rec["asset_ref"],
+                    rec["file_path"],
+                    rec["model"],
+                    rec["status"],
+                    1 if rec.get("verified_fixed") else 0,
+                    1 if rec.get("syntax_ok", True) else 0,
+                    rec.get("syntax_error", ""),
+                    1 if rec.get("reproducer_blocked", True) else 0,
+                    rec.get("unified_diff", ""),
+                    rec.get("regression_test", ""),
+                    rec.get("summary", ""),
+                    int(rec.get("tokens_used") or 0),
+                    float(rec.get("cost_usd") or 0.0),
+                    rec.get("created_at") or now,
+                ),
+            )
+            self._conn.commit()
+
+    def list_remediations(self, *, project_id: int, finding_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if finding_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM blue_remediations WHERE project_id = ? AND finding_id = ? ORDER BY created_at DESC",
+                    (project_id, finding_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM blue_remediations WHERE project_id = ? ORDER BY created_at DESC",
+                    (project_id,),
+                ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["verified_fixed"] = bool(d["verified_fixed"])
+            d["syntax_ok"] = bool(d["syntax_ok"])
+            d["reproducer_blocked"] = bool(d["reproducer_blocked"])
+            out.append(d)
+        return out
+
+    def save_incident(self, inc: dict[str, Any]) -> None:
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO defense_incidents (
+                    incident_id, project_id, source, emitter_id, severity, target_resource,
+                    source_ip, proposed_action, defense_mode, uncertainty, evidence_count,
+                    status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(incident_id) DO UPDATE SET
+                    evidence_count = excluded.evidence_count,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    inc["incident_id"],
+                    inc["project_id"],
+                    inc.get("source", "otel"),
+                    inc.get("emitter_id", ""),
+                    inc["severity"],
+                    inc["target_resource"],
+                    inc.get("source_ip", ""),
+                    inc["proposed_action"],
+                    inc.get("defense_mode", "SHADOW"),
+                    float(inc.get("uncertainty") or 0.0),
+                    int(inc.get("evidence_count") or 1),
+                    inc.get("status", "SHADOW_TRIAGED"),
+                    now,
+                ),
+            )
+            self._conn.commit()
+
+    def list_incidents(self, *, project_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM defense_incidents WHERE project_id = ? ORDER BY updated_at DESC",
+                (project_id,),
+            ).fetchall()
         return [dict(r) for r in rows]

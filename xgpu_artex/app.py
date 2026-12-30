@@ -37,6 +37,7 @@ from xgpu_artex.pod_defense import (
     PodArtexDefenseController,
     SignedTelemetryEvent,
 )
+from xgpu_artex.remediation import BlueTeamRemediator, ingest_signed_otel_alert
 from xgpu_artex.store import ArtexStore
 from xgpu_artex.swarm import SecuritySwarmOrchestrator
 
@@ -111,6 +112,8 @@ def _build_handlers(
     findings: FindingRepository,
     defense: PodArtexDefenseController,
     swarm: SecuritySwarmOrchestrator,
+    remediator: BlueTeamRemediator,
+    store: ArtexStore,
 ) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     def _plan(inp: dict[str, Any]) -> dict[str, Any]:
         targets = tuple(str(t) for t in inp["allowed_targets"])
@@ -266,6 +269,56 @@ def _build_handlers(
             },
         )
 
+    def _inspect_swarm(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "inspect_swarm",
+            store.get_swarm(swarm_id=str(inp["swarm_id"]), project_id=int(inp["project_id"])),
+        )
+
+    def _blue_remediate(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "blue_remediate",
+            remediator.remediate_finding(
+                project_id=int(inp["project_id"]),
+                finding_id=str(inp["finding_id"]),
+                file_path=str(inp.get("file_path") or "app/handler.py"),
+                vulnerable_snippet=str(inp.get("vulnerable_snippet") or ""),
+                reproducer_pattern=str(inp.get("reproducer_pattern") or ""),
+                model=str(inp.get("model") or "qwen2.5-1.5b-gguf"),
+                kb_id=str(inp["kb_id"]) if inp.get("kb_id") else None,
+                validator_id=str(inp.get("validator_id") or "artex-blue-remediator"),
+            ),
+        )
+
+    def _list_remediations(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "list_remediations",
+            {
+                "items": store.list_remediations(
+                    project_id=int(inp["project_id"]),
+                    finding_id=str(inp["finding_id"]) if inp.get("finding_id") else None,
+                )
+            },
+        )
+
+    def _ingest_otel_alert(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "ingest_otel_alert",
+            ingest_signed_otel_alert(
+                defense=defense,
+                store=store,
+                project_id=int(inp["project_id"]),
+                source=str(inp.get("source") or "otel"),
+                event_type=str(inp["event_type"]),
+                target_resource=str(inp["target_resource"]),
+                signature=str(inp["signature"]),
+                emitter_id=str(inp["emitter_id"]) if inp.get("emitter_id") else None,
+                event_id=str(inp["event_id"]) if inp.get("event_id") else None,
+                source_ip=str(inp["source_ip"]) if inp.get("source_ip") else None,
+                detail=str(inp.get("detail") or ""),
+            ),
+        )
+
     def _list_findings(inp: dict[str, Any]) -> dict[str, Any]:
         pid = int(inp["project_id"])
         eid = str(inp["engagement_id"]) if inp.get("engagement_id") else None
@@ -302,18 +355,21 @@ def _build_handlers(
 
     def _list_incidents(inp: dict[str, Any]) -> dict[str, Any]:
         pid = int(inp["project_id"])
-        items = [
-            {
-                "incident_id": inc.incident_id,
-                "severity": inc.severity,
-                "target_resource": inc.target_resource,
-                "proposed_action": inc.proposed_action.value,
-                "status": "OPEN",
-            }
-            for inc in defense._incidents_by_dedup.values()
-            if inc.project_id == pid
-        ]
-        return _ok("list_incidents", {"items": items})
+        stored = {row["incident_id"]: row for row in store.list_incidents(project_id=pid)}
+        for inc in defense._incidents_by_dedup.values():
+            if inc.project_id == pid and inc.incident_id not in stored:
+                stored[inc.incident_id] = {
+                    "incident_id": inc.incident_id,
+                    "project_id": inc.project_id,
+                    "source": inc.source_emitter,
+                    "severity": inc.severity,
+                    "target_resource": inc.target_resource,
+                    "source_ip": inc.source_ip or "",
+                    "proposed_action": inc.proposed_action.value,
+                    "defense_mode": defense.mode.value,
+                    "status": "SHADOW_TRIAGED" if defense.mode.value == "SHADOW" else "OPEN",
+                }
+        return _ok("list_incidents", {"items": list(stored.values())})
 
     return {
         "artex.plan": _plan,
@@ -324,9 +380,13 @@ def _build_handlers(
         "artex.stop": _stop,
         "artex.launch_swarm": _launch_swarm,
         "artex.list_swarms": _list_swarms,
+        "artex.inspect_swarm": _inspect_swarm,
         "artex.list_findings": _list_findings,
         "artex.record_hypothesis": _record_hypothesis,
         "artex.validate_finding": _validate_finding,
+        "artex.blue_remediate": _blue_remediate,
+        "artex.list_remediations": _list_remediations,
+        "artex.ingest_otel_alert": _ingest_otel_alert,
         "artex.list_incidents": _list_incidents,
     }
 
@@ -358,7 +418,8 @@ def create_app(
         store=db_store,
         harness=bridge,
     )
-    handlers = _build_handlers(eng, findings, defense, swarm_orch)
+    remediator = BlueTeamRemediator(findings=findings, store=db_store, harness=bridge)
+    handlers = _build_handlers(eng, findings, defense, swarm_orch, remediator, db_store)
 
     op_scopes = {
         op["name"]: tuple(op.get("required_scopes") or ())
@@ -376,6 +437,7 @@ def create_app(
     app.state.defense_controller = defense
     app.state.store = db_store
     app.state.swarm_orchestrator = swarm_orch
+    app.state.remediator = remediator
 
     def _enforce_delegation(
         authorization: str | None,

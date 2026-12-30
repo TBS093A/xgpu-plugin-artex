@@ -2,7 +2,7 @@
   "schema_version": "1",
   "id": "xgpu-artex",
   "name": "XGPU Artex & Pod-Artex Security Plugin",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "kind": "integration",
   "core_api_range": ">=2.1.0,<3.0.0",
   "tool_namespace": "artex",
@@ -34,13 +34,13 @@
         "type": "object",
         "required": ["engagement_id", "project_id", "allowed_targets"],
         "properties": {
-          "engagement_id": {"type": "string", "description": "Engagement name, e.g. lab-web-2026-q4"},
-          "project_id": {"type": "integer"},
-          "allowed_targets": {"type": "array", "items": {"type": "string"}, "description": "JSON list of hosts in scope"},
-          "owner": {"type": "string", "default": "operator"},
-          "artifact_digest": {"type": "string", "description": "Pinned engine image (sha256:...)"},
-          "max_cost_usd": {"type": "number", "default": 2.0},
-          "max_tokens": {"type": "integer", "default": 50000}
+          "engagement_id": {"type": "string", "title": "Engagement ID", "description": "Short identifier, e.g. lab-web-2026-q4"},
+          "project_id": {"type": "integer", "title": "Project ID"},
+          "allowed_targets": {"type": "array", "items": {"type": "string"}, "title": "Allowed Targets", "description": "One host/domain per line or comma-separated"},
+          "owner": {"type": "string", "title": "Owner", "default": "operator"},
+          "artifact_digest": {"type": "string", "title": "Pinned Engine Digest", "description": "Optional sha256:<64-hex> digest (SEC08)"},
+          "max_cost_usd": {"type": "number", "title": "Max Budget (USD)", "default": 2.0},
+          "max_tokens": {"type": "integer", "title": "Max Tokens", "default": 50000}
         }
       }
     },
@@ -55,10 +55,10 @@
         "type": "object",
         "required": ["engagement_id", "project_id"],
         "properties": {
-          "engagement_id": {"type": "string"},
-          "project_id": {"type": "integer"},
-          "revision": {"type": "integer"},
-          "approver": {"type": "string", "default": "security-lead"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "project_id": {"type": "integer", "title": "Project ID"},
+          "revision": {"type": "integer", "title": "Revision (optional)"},
+          "approver": {"type": "string", "title": "Approver", "default": "security-lead"}
         }
       }
     },
@@ -87,9 +87,9 @@
         "type": "object",
         "required": ["engagement_id", "project_id", "idempotency_key"],
         "properties": {
-          "engagement_id": {"type": "string"},
-          "project_id": {"type": "integer"},
-          "idempotency_key": {"type": "string", "description": "A retry with the same key starts one run"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "project_id": {"type": "integer", "title": "Project ID"},
+          "idempotency_key": {"type": "string", "title": "Run Key", "description": "A retry with the same key starts one run"}
         }
       }
     },
@@ -104,8 +104,8 @@
         "type": "object",
         "required": ["engagement_id", "project_id"],
         "properties": {
-          "engagement_id": {"type": "string"},
-          "project_id": {"type": "integer"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "project_id": {"type": "integer", "title": "Project ID"}
         }
       }
     },
@@ -120,9 +120,9 @@
         "type": "object",
         "required": ["engagement_id", "project_id"],
         "properties": {
-          "engagement_id": {"type": "string"},
-          "project_id": {"type": "integer"},
-          "run_id": {"type": "string", "description": "Stop only this run (default: every run of the engagement)"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "project_id": {"type": "integer", "title": "Project ID"},
+          "run_id": {"type": "string", "title": "Run ID (optional)", "description": "Stop only this run (default: every run of the engagement)"}
         }
       }
     },
@@ -138,13 +138,13 @@
         "type": "object",
         "required": ["engagement_id", "project_id", "idempotency_key"],
         "properties": {
-          "engagement_id": {"type": "string"},
-          "project_id": {"type": "integer"},
-          "idempotency_key": {"type": "string"},
-          "team": {"type": "string", "default": "purple", "description": "red | blue | purple"},
-          "model": {"type": "string", "default": "qwen2.5-1.5b-gguf", "description": "Core Registry LLM via Harness"},
-          "kb_id": {"type": "string", "description": "Optional Harness Knowledge Base ID for security playbooks"},
-          "tasks": {"type": "array", "description": "Optional explicit scoped agent tasks"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "project_id": {"type": "integer", "title": "Project ID"},
+          "team": {"type": "string", "title": "Security Team", "enum": ["purple", "red", "blue"], "default": "purple"},
+          "model": {"type": "string", "title": "Core LLM Model", "default": "qwen2.5-1.5b-gguf", "description": "Core Registry / Serving LLM via Harness"},
+          "idempotency_key": {"type": "string", "title": "Run Key"},
+          "kb_id": {"type": "string", "title": "Playbook Knowledge Base", "description": "Optional Harness Knowledge Base ID (or rag.local)"},
+          "tasks": {"type": "array", "title": "Custom Tasks (JSON)", "description": "Optional explicit scoped agent tasks"}
         }
       }
     },
@@ -161,6 +161,22 @@
         "properties": {
           "project_id": {"type": "integer"},
           "engagement_id": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "artex.inspect_swarm",
+      "summary": "Inspect a Red/Blue/Purple security swarm run including per-agent outputs and RAG sources",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "swarm_id"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "swarm_id": {"type": "string", "title": "Swarm ID"}
         }
       }
     },
@@ -192,10 +208,10 @@
         "required": ["project_id", "engagement_id", "asset_ref", "title"],
         "properties": {
           "project_id": {"type": "integer"},
-          "engagement_id": {"type": "string"},
-          "asset_ref": {"type": "string"},
-          "title": {"type": "string"},
-          "declared_severity": {"type": "string", "default": "MEDIUM"}
+          "engagement_id": {"type": "string", "title": "Engagement ID"},
+          "asset_ref": {"type": "string", "title": "Target Asset"},
+          "title": {"type": "string", "title": "Hypothesis Title"},
+          "declared_severity": {"type": "string", "title": "Severity", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"], "default": "MEDIUM"}
         }
       }
     },
@@ -211,11 +227,72 @@
         "required": ["project_id", "finding_id", "reproduced", "raw_excerpt"],
         "properties": {
           "project_id": {"type": "integer"},
-          "finding_id": {"type": "string"},
-          "validator_id": {"type": "string", "default": "independent-validator"},
-          "reproduced": {"type": "boolean"},
-          "raw_excerpt": {"type": "string"},
-          "secrets_to_redact": {"type": "array", "items": {"type": "string"}}
+          "finding_id": {"type": "string", "title": "Finding ID"},
+          "reproduced": {"type": "boolean", "title": "Reproduced (Confirms Finding)", "default": true},
+          "raw_excerpt": {"type": "string", "title": "Evidence Excerpt", "description": "Bounded log or HTTP response snippet (treated strictly as data)"},
+          "validator_id": {"type": "string", "title": "Validator ID", "default": "independent-validator"},
+          "secrets_to_redact": {"type": "array", "items": {"type": "string"}, "title": "Secrets to Redact", "description": "Tokens or secrets to replace with [REDACTED]"}
+        }
+      }
+    },
+    {
+      "name": "artex.blue_remediate",
+      "summary": "Generate and verify a Blue-Team security patch & regression test for a CONFIRMED finding",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": false,
+      "required_scopes": ["pod:defend"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "finding_id"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "finding_id": {"type": "string", "title": "Confirmed Finding ID"},
+          "file_path": {"type": "string", "title": "Target File Path", "default": "app/handler.py"},
+          "vulnerable_snippet": {"type": "string", "title": "Vulnerable Code Snippet", "description": "Source code to harden"},
+          "reproducer_pattern": {"type": "string", "title": "Unsafe Pattern to Eliminate", "description": "Exact vulnerable call/pattern verified absent after patching"},
+          "model": {"type": "string", "title": "Core LLM Model", "default": "qwen2.5-1.5b-gguf"},
+          "kb_id": {"type": "string", "title": "Playbook Knowledge Base"},
+          "validator_id": {"type": "string", "title": "Retest Validator", "default": "artex-blue-remediator"}
+        }
+      }
+    },
+    {
+      "name": "artex.list_remediations",
+      "summary": "List verified Blue-Team auto-remediation patches and unified diffs",
+      "mode": "sync",
+      "mutating": false,
+      "idempotent": true,
+      "required_scopes": ["artex:read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "finding_id": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "artex.ingest_otel_alert",
+      "summary": "Ingest and triage a signed OTel, Loki, Prometheus, or Falco security alert in Pod-Artex",
+      "mode": "sync",
+      "mutating": true,
+      "idempotent": true,
+      "required_scopes": ["pod:triage"],
+      "input_schema": {
+        "type": "object",
+        "required": ["project_id", "event_type", "target_resource", "signature"],
+        "properties": {
+          "project_id": {"type": "integer"},
+          "source": {"type": "string", "title": "Telemetry Source", "enum": ["otel", "loki", "prometheus", "falco"], "default": "otel"},
+          "event_type": {"type": "string", "title": "Event Type", "enum": ["anomalous_egress", "credential_leak", "privilege_escalation", "brute_force"], "default": "anomalous_egress"},
+          "target_resource": {"type": "string", "title": "Target Resource"},
+          "source_ip": {"type": "string", "title": "Source IP (optional)"},
+          "detail": {"type": "string", "title": "Alert Detail (data only)"},
+          "event_id": {"type": "string", "title": "Event ID"},
+          "emitter_id": {"type": "string", "title": "Emitter ID"},
+          "signature": {"type": "string", "title": "HMAC-SHA256 Signature"}
         }
       }
     },
@@ -283,9 +360,10 @@
                     {"operation": "artex.stop", "label": "Emergency Stop", "icon": "fa-hand", "form": true, "input": {"project_id": "{{project_id}}"}}
                   ],
                   "row_actions": [
+                    {"operation": "artex.status", "label": "Inspect", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
                     {"operation": "artex.authorize", "label": "Authorize", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
                     {"operation": "artex.launch_swarm", "label": "Launch Red/Blue Swarm", "form": true, "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}},
-                    {"operation": "artex.status", "label": "Status", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}}
+                    {"operation": "artex.stop", "label": "Emergency Stop", "tone": "danger", "input": {"project_id": "{{project_id}}", "engagement_id": "{{row.engagement_id}}"}}
                   ],
                   "empty": "No scoped engagements planned yet."
                 }
@@ -307,6 +385,9 @@
                     {"key": "tasks_completed", "label": "Agents", "format": "number"},
                     {"key": "hypotheses_recorded", "label": "Hypotheses", "format": "number"}
                   ],
+                  "row_actions": [
+                    {"operation": "artex.inspect_swarm", "label": "Inspect", "input": {"project_id": "{{project_id}}", "swarm_id": "{{row.swarm_id}}"}}
+                  ],
                   "empty": "No Red/Blue security swarms launched yet."
                 }
               }
@@ -314,9 +395,9 @@
           },
           {
             "id": "findings",
-            "label": "Findings & Evidence",
+            "label": "Findings & Remediation",
             "icon": "fa-shield-virus",
-            "lead": "Strict separation between Red-Team hypotheses and independently validated findings with secret-redacted evidence.",
+            "lead": "Independent hypothesis validation with secret redaction, plus Blue-Team auto-remediation patches for confirmed findings.",
             "layout": [
               {
                 "type": "operation_table",
@@ -339,9 +420,29 @@
                     {"operation": "artex.record_hypothesis", "label": "Record Hypothesis", "icon": "fa-plus", "form": true, "input": {"project_id": "{{project_id}}"}}
                   ],
                   "row_actions": [
-                    {"operation": "artex.validate_finding", "label": "Validate Evidence", "form": true, "input": {"project_id": "{{project_id}}", "finding_id": "{{row.finding_id}}"}}
+                    {"operation": "artex.validate_finding", "label": "Validate Evidence", "form": true, "input": {"project_id": "{{project_id}}", "finding_id": "{{row.finding_id}}"}},
+                    {"operation": "artex.blue_remediate", "label": "Blue-Team Remediate", "form": true, "input": {"project_id": "{{project_id}}", "finding_id": "{{row.finding_id}}"}}
                   ],
                   "empty": "No findings or hypotheses recorded yet."
+                }
+              },
+              {
+                "type": "operation_table",
+                "props": {
+                  "title": "Blue-Team Remediation Patches",
+                  "operation": "artex.list_remediations",
+                  "input": {"project_id": "{{project_id}}"},
+                  "items": "items",
+                  "row_key": "remediation_id",
+                  "columns": [
+                    {"key": "remediation_id", "format": "code"},
+                    {"key": "finding_id", "label": "Finding", "format": "code"},
+                    {"key": "file_path", "label": "File", "format": "code"},
+                    {"key": "status", "format": "badge"},
+                    {"key": "verified_fixed", "label": "Verified", "format": "boolean"},
+                    {"key": "model", "label": "Model", "format": "code"}
+                  ],
+                  "empty": "No Blue-Team remediations generated yet."
                 }
               }
             ]
@@ -350,7 +451,7 @@
             "id": "pod-defense",
             "label": "Pod-Artex Defense",
             "icon": "fa-tower-observation",
-            "lead": "Signed telemetry triage and bounded TTL defensive recommendations (shadow mode by default).",
+            "lead": "Signed OTel/Loki/Prometheus telemetry triage and bounded TTL defensive recommendations (shadow mode by default).",
             "layout": [
               {
                 "type": "operation_table",
@@ -362,15 +463,19 @@
                   "row_key": "incident_id",
                   "columns": [
                     {"key": "incident_id", "format": "code"},
+                    {"key": "source", "format": "badge"},
                     {"key": "severity", "format": "badge"},
                     {"key": "target_resource", "label": "Target", "format": "code"},
                     {"key": "proposed_action", "label": "Proposed Action", "format": "badge"},
                     {"key": "status", "format": "badge"}
                   ],
+                  "actions": [
+                    {"operation": "artex.ingest_otel_alert", "label": "Ingest Signed Alert", "icon": "fa-satellite-dish", "form": true, "input": {"project_id": "{{project_id}}"}}
+                  ],
                   "empty": "No Pod-Artex telemetry incidents triaged yet."
                 }
               },
-              {"type": "operation_history", "props": {"title": "Recent security operations", "operations": ["artex.plan", "artex.authorize", "artex.start", "artex.launch_swarm", "artex.stop"]}}
+              {"type": "operation_history", "props": {"title": "Recent security operations", "operations": ["artex.plan", "artex.authorize", "artex.launch_swarm", "artex.blue_remediate", "artex.ingest_otel_alert", "artex.stop"]}}
             ]
           }
         ]
@@ -382,7 +487,7 @@
       "resource": "engagements_and_findings",
       "owner": "plugin_db",
       "sync_via": "internal",
-      "notes": "Canonical asset inventory lives in Core/Infra; engagements, swarms, findings & incidents belong to xgpu-artex."
+      "notes": "Canonical asset inventory lives in Core/Infra; engagements, swarms, findings, remediations & incidents belong to xgpu-artex."
     }
   ]
 }
