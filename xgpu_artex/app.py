@@ -38,6 +38,7 @@ from xgpu_artex.pod_defense import (
     SignedTelemetryEvent,
 )
 from xgpu_artex.remediation import BlueTeamRemediator, ingest_signed_otel_alert
+from xgpu_artex.scanners import ScopedSecurityScanner, build_sarif_report
 from xgpu_artex.store import ArtexStore
 from xgpu_artex.swarm import SecuritySwarmOrchestrator
 
@@ -113,6 +114,7 @@ def _build_handlers(
     defense: PodArtexDefenseController,
     swarm: SecuritySwarmOrchestrator,
     remediator: BlueTeamRemediator,
+    scanner: ScopedSecurityScanner,
     store: ArtexStore,
 ) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     def _plan(inp: dict[str, Any]) -> dict[str, Any]:
@@ -301,6 +303,23 @@ def _build_handlers(
             },
         )
 
+    def _run_scan(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok(
+            "run_scan",
+            scanner.run_scoped_scan(
+                project_id=int(inp["project_id"]),
+                engagement_id=str(inp["engagement_id"]),
+                idempotency_key=str(inp["idempotency_key"]),
+                scan_kind=str(inp.get("scan_kind") or "http_headers"),
+                target_url=str(inp.get("target_url") or ""),
+                files=dict(inp.get("files") or {}) or None,
+                record_hypotheses=bool(inp.get("record_hypotheses", True)),
+            ),
+        )
+
+    def _export_sarif(inp: dict[str, Any]) -> dict[str, Any]:
+        return _ok("export_sarif", build_sarif_report(findings, project_id=int(inp["project_id"])))
+
     def _ingest_otel_alert(inp: dict[str, Any]) -> dict[str, Any]:
         return _ok(
             "ingest_otel_alert",
@@ -386,6 +405,8 @@ def _build_handlers(
         "artex.validate_finding": _validate_finding,
         "artex.blue_remediate": _blue_remediate,
         "artex.list_remediations": _list_remediations,
+        "artex.run_scan": _run_scan,
+        "artex.export_sarif": _export_sarif,
         "artex.ingest_otel_alert": _ingest_otel_alert,
         "artex.list_incidents": _list_incidents,
     }
@@ -419,7 +440,8 @@ def create_app(
         harness=bridge,
     )
     remediator = BlueTeamRemediator(findings=findings, store=db_store, harness=bridge)
-    handlers = _build_handlers(eng, findings, defense, swarm_orch, remediator, db_store)
+    scanner = ScopedSecurityScanner(engagement=eng, findings=findings)
+    handlers = _build_handlers(eng, findings, defense, swarm_orch, remediator, scanner, db_store)
 
     op_scopes = {
         op["name"]: tuple(op.get("required_scopes") or ())
@@ -438,6 +460,7 @@ def create_app(
     app.state.store = db_store
     app.state.swarm_orchestrator = swarm_orch
     app.state.remediator = remediator
+    app.state.scanner = scanner
 
     def _enforce_delegation(
         authorization: str | None,
@@ -471,6 +494,43 @@ def create_app(
     @app.get("/manifest")
     def manifest() -> dict[str, Any]:
         return manifest_doc
+
+    @app.post("/webhooks/alerts")
+    def ingest_alert_webhook(
+        payload: dict[str, Any],
+        x_artex_signature: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Signed webhook for Prometheus Alertmanager, Loki Ruler, Falco & OTel alert batches (POD01)."""
+        project_id = int(payload["project_id"])
+        source = str(payload.get("source") or "alertmanager")
+        alerts = payload.get("alerts")
+        if not isinstance(alerts, list) or not alerts:
+            raise HTTPException(status_code=422, detail="Webhook payload requires a non-empty `alerts` list")
+        triaged: list[dict[str, Any]] = []
+        for idx, alert in enumerate(alerts):
+            labels = alert.get("labels") or {}
+            annotations = alert.get("annotations") or {}
+            sig = str(alert.get("signature") or x_artex_signature or "")
+            if not sig:
+                raise HTTPException(status_code=403, detail="Missing HMAC signature (X-Artex-Signature or alert.signature)")
+            try:
+                doc = ingest_signed_otel_alert(
+                    defense=defense,
+                    store=db_store,
+                    project_id=project_id,
+                    source=source,
+                    event_type=str(alert.get("event_type") or labels.get("alertname") or "anomalous_egress"),
+                    target_resource=str(alert.get("target_resource") or labels.get("instance") or labels.get("pod") or "unknown"),
+                    source_ip=alert.get("source_ip") or labels.get("source_ip"),
+                    detail=str(alert.get("detail") or annotations.get("summary") or annotations.get("description") or ""),
+                    event_id=str(alert.get("event_id") or f"wh-{idx + 1}"),
+                    emitter_id=str(alert.get("emitter_id") or f"webhook:{source}"),
+                    signature=sig,
+                )
+            except DefensePolicyError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            triaged.append(doc)
+        return {"accepted": len(triaged), "mode": defense.mode.value, "incidents": triaged}
 
     @app.post("/operations/execute")
     def execute_operation(
