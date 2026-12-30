@@ -171,19 +171,20 @@ def test_purple_swarm_reuses_harness_rag_and_llm_while_enforcing_scope_and_hypot
 
 
 def test_artex_runs_standalone_without_harness_adr0001():
-    eng = ArtexEngagementService()
+    client = TestClient(create_app(_defer_startup_check=True))
     digest = "sha256:" + "b" * 64
-    eng.approve_artifact(project_id=2, artifact_digest=digest)
-    client = TestClient(create_app(engagement_service=eng, _defer_startup_check=True))
 
     client.post(
         "/operations/execute",
         json={"operation_name": "artex.plan", "input": {"engagement_id": "eng-solo", "project_id": 2, "allowed_targets": ["box.lab"], "artifact_digest": digest}},
     )
-    client.post(
+    # Operator authorize admits valid sha256 pinned digest cleanly
+    auth = client.post(
         "/operations/execute",
         json={"operation_name": "artex.authorize", "input": {"engagement_id": "eng-solo", "project_id": 2}},
     )
+    assert auth.status_code == 200 and auth.json()["output"]["artifact_admitted"] is True
+
     res = client.post(
         "/operations/execute",
         json={"operation_name": "artex.launch_swarm", "input": {"engagement_id": "eng-solo", "project_id": 2, "idempotency_key": "solo-1", "team": "blue"}},
@@ -191,3 +192,14 @@ def test_artex_runs_standalone_without_harness_adr0001():
     assert res.status_code == 200, res.text
     assert res.json()["output"]["tasks_completed"] == 1
     assert "artex-standalone" in res.json()["output"]["tasks"][0]["output_text"]
+
+    # Unpinned tag digest is rejected with 422 on authorize
+    client.post(
+        "/operations/execute",
+        json={"operation_name": "artex.plan", "input": {"engagement_id": "eng-bad", "project_id": 2, "allowed_targets": ["box.lab"], "artifact_digest": "latest"}},
+    )
+    bad = client.post(
+        "/operations/execute",
+        json={"operation_name": "artex.authorize", "input": {"engagement_id": "eng-bad", "project_id": 2}},
+    )
+    assert bad.status_code == 422

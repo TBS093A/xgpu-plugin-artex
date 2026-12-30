@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -77,6 +78,10 @@ def _emitter_signing_secret() -> str:
 
 
 def _build_optional_harness_bridge() -> HarnessCapabilityPort:
+    core_url = (os.getenv("XGPU_CORE_URL") or "").strip()
+    core_token = (os.getenv("XGPU_CORE_TOKEN") or "").strip()
+    if core_url and core_token:
+        return HttpHarnessCapabilityBridge(core_url=core_url, core_token=core_token)
     harness_url = (os.getenv("XGPU_HARNESS_URL") or "").strip()
     if harness_url:
         return HttpHarnessCapabilityBridge(
@@ -139,12 +144,19 @@ def _build_handlers(
             revision=rev_num,
             approver=str(inp.get("approver") or "security-lead"),
         )
+        admitted = False
+        if bool(inp.get("admit_artifact", True)):
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", rev.artifact_digest):
+                raise ValueError(f"SEC08 requires a pinned sha256:<64-hex> digest, got {rev.artifact_digest!r}")
+            eng.approve_artifact(project_id=pid, artifact_digest=rev.artifact_digest)
+            admitted = True
         return _ok(
             "authorize_revision",
             {
                 "engagement_id": rev.engagement_id,
                 "revision": rev.revision,
                 "authorized_by": rev.authorized_by,
+                "artifact_admitted": admitted,
                 "allowed_targets": list(rev.allowed_targets),
             },
         )
